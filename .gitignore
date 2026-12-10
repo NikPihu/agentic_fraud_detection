@@ -1,0 +1,18 @@
+# secrets - never commit
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# generated rounds and run outputs
+data/rounds/
+data/runs/
+
+# claude local config
+.claude/settings.local.json

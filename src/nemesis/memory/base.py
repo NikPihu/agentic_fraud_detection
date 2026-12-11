@@ -24,13 +24,17 @@ class SignalRecord:
     rationale: str
     run_id: str
     id: str | None = None
+    tags: str = ""  # comma-separated behaviour tags from tier 0 (LLM-independent); used for pattern matching
+
+    def tag_set(self) -> frozenset[str]:
+        return frozenset(t for t in self.tags.split(",") if t)
 
     def to_text(self) -> str:
         """Explicit structured line, so memory extraction can't blur the fields we depend on."""
         return (
             f"[t={self.t} seq={self.seq}] {self.agent_id}: {self.event_type} on account={self.account} "
             f"device={self.device} ip={self.ip} channel={self.channel} severity={self.severity:.2f} "
-            f"signal={self.signal_type} step_hint={self.step_hint} :: {self.rationale}"
+            f"signal={self.signal_type} step_hint={self.step_hint} tags={self.tags or '-'} :: {self.rationale}"
         )
 
     def metadata(self) -> dict:
@@ -42,7 +46,7 @@ class SignalRecord:
     _RX = re.compile(
         r"\[t=(?P<t>-?\d+) seq=(?P<seq>-?\d+)\] (?P<agent_id>[\w-]+): (?P<event_type>\w+) on account=(?P<account>\S+) "
         r"device=(?P<device>\S+) ip=(?P<ip>\S+) channel=(?P<channel>\w+) severity=(?P<severity>[\d.]+) "
-        r"signal=(?P<signal_type>\S+) step_hint=(?P<step_hint>\d+) :: (?P<rationale>.*)",
+        r"signal=(?P<signal_type>\S+) step_hint=(?P<step_hint>\d+)(?: tags=(?P<tags>\S+))? :: (?P<rationale>.*)",
         re.S,
     )
 
@@ -55,7 +59,8 @@ class SignalRecord:
         return cls(agent_id=g["agent_id"], account=g["account"], device=g["device"], ip=g["ip"],
                    channel=g["channel"], event_type=g["event_type"], severity=float(g["severity"]),
                    signal_type=g["signal_type"], step_hint=int(g["step_hint"]), t=int(g["t"]),
-                   seq=int(g["seq"]), rationale=g["rationale"].strip(), run_id=run_id, id=id)
+                   seq=int(g["seq"]), rationale=g["rationale"].strip(), run_id=run_id, id=id,
+                   tags="" if g.get("tags") in (None, "-") else g["tags"])
 
 
 class MemoryBackend(ABC):
@@ -67,6 +72,7 @@ class MemoryBackend(ABC):
         self.budget = budget
         self.run_id = run_id
         self.shared = shared
+        self._journal: list[SignalRecord] = []
 
     @abstractmethod
     def add_signal(self, sig: SignalRecord) -> str: ...
@@ -84,6 +90,14 @@ class MemoryBackend(ABC):
 
     @abstractmethod
     def read_case(self, account: str) -> list[dict]: ...
+
+    def recent_writes(self, since_t: int) -> list[SignalRecord]:
+        """Change feed of signals written by this process since sim time `since_t` (no remote call).
+        Lets periodic agents (ring-hunter) see what is new without spending a search on it."""
+        return [s for s in self._journal if s.t >= since_t]
+
+    def _journaled(self, sig: SignalRecord) -> None:
+        self._journal.append(sig)
 
     def record_tokens(self, account: str, model: str, input_tokens: int, output_tokens: int) -> None:
         """Optional; backends that can store token usage natively override this."""

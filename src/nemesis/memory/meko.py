@@ -100,7 +100,7 @@ def _find_list(obj: Any) -> list:
     if isinstance(obj, list):
         return obj
     if isinstance(obj, dict):
-        for k in ("results", "memories", "datapacks", "items", "data", "result"):
+        for k in ("results", "memories", "promoted_memories", "datapacks", "items", "data", "result"):
             v = obj.get(k)
             if isinstance(v, list):
                 return v
@@ -171,6 +171,7 @@ class MekoMemory(MemoryBackend):
         }, retries=1)
         sig.id = _find_id(res)
         self._invalidate(sig)
+        self._journaled(sig)
         return sig.id or ""
 
     def search_signals(self, requester, *, account=None, device=None, ip=None, since_t=None, limit=25):

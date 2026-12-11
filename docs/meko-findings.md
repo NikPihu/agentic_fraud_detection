@@ -46,3 +46,15 @@ Not tested yet: `memory_promote` (one-way, so left for the learning phase), `art
 - 27 Meko calls, 0 failures, plus 2 `track_token_usage` observations on the case traces.
 - 2 of 2 attacks (both trust poisoning) stopped at step 3 by an LLM step-up. 0 false step-ups, against 1 in the rules-only run on the same events.
 - The LLM rationales cite the other agent's Meko memory ids, name the kill-chain stage, predict "recovery abuse" next, and explain why a step-up is still safe (contact details not yet changed).
+
+## Learned patterns and playbooks in Meko (Dec 11)
+
+Datapacks created: `rta-patterns` (23630b68-…) and `rta-playbooks` (80715b02-…). All four `rta-*` packs in use
+were looked up by name first; none was ever recreated.
+
+| Check | Result | Consequence |
+|---|---|---|
+| `memory_add` ×10 then one `memory_promote(memory_ids=[…])` | All 10 promoted. Promotion moves memories out of the agent's mem0 store into the datapack's knowledge base + promoted collection. One-way. | Only patterns that passed the gate **and** the regression replay are pushed. |
+| `memory_get_all(promoted=True)` | List is under `promoted_memories`; the text is in `data` (not `memory`). Each row carries `promoted_to_kb_at`. | Parser updated; the 10 patterns round-trip with identical ids. |
+| Playbook upload (5 markdown files) | Presigned POST → HTTP 204; all 5 `completed` on the single status check 15 s later. | No polling loop needed for small documents. |
+| Call cost of a learning push | about 30 Meko calls for 10 patterns + 5 playbooks. | Cheap relative to a round. |

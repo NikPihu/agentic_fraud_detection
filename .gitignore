@@ -16,3 +16,8 @@ data/runs/
 
 # claude local config
 .claude/settings.local.json
+data/patterns/
+data/playbooks/
+data/eval/
+data/coevolve/
+data/red/

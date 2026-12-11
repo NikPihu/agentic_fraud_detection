@@ -84,3 +84,21 @@ def test_pipeline_traces_have_evidence(rnd):
     for e in rnd.events[:800]:
         blue.handle(e)
     assert blue.traces and all({"decision", "risk", "evidence", "rationale"} <= t.keys() for t in blue.traces)
+
+
+def test_lenient_llm_cannot_be_trust_poisoned(rnd):
+    """Worst case a real LLM is allowed (every severity at the guardrail floor): quiet use must not make an
+    attacker's device trusted, and large transfers after a contact change must not go through."""
+    res = run_round(rnd, memory_kind="local", llm_provider="fake", settings=Settings(), limit=None,
+                    budget=Budget(10**9, 10**9), save=False, fake_damp=1.0)
+    fam = res["metrics"]["by_family"]
+    assert res["metrics"]["overall"]["takeovers"] == 0
+    assert fam["mimicry"]["takeovers"] == 0 and fam["trust_poisoning"]["takeovers"] == 0
+    assert not res["metrics"]["vault_breached"]
+
+
+def test_shared_memory_stops_attacks_earlier_than_private(rnd):
+    def early(kind):
+        return run_round(rnd, memory_kind=kind, llm_provider="fake", settings=Settings(), limit=None,
+                         budget=Budget(10**9, 10**9), save=False, fake_damp=1.0)["metrics"]["overall"]["mean_steps_early"]
+    assert early("local") > early("local-private") + 0.5

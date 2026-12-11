@@ -24,9 +24,16 @@ class LLMResult:
 
 
 class FakeLLM:
-    """No network. Agents use their deterministic heuristic path (identical to the rule fallback)."""
+    """No network. Agents use their deterministic heuristic path (identical to the rule fallback).
+
+    `damp` simulates a lenient LLM offline: channel severities are lowered by up to `damp`, but never below
+    what the guardrail lets a real LLM do (tier-0 score minus 0.15). Used to reproduce LLM-run misses for free.
+    """
 
     is_fake = True
+
+    def __init__(self, damp: float = 0.0):
+        self.damp = damp
 
     def structured(self, *a, **kw) -> LLMResult | None:  # pragma: no cover - never called
         return None
@@ -179,9 +186,9 @@ def price_for(model: str) -> tuple[float, float]:
     return next((p for k, p in PRICES.items() if model.startswith(k)), (0.10, 0.50))
 
 
-def make_llm(provider: str, budget: Budget, aws_region: str):
+def make_llm(provider: str, budget: Budget, aws_region: str, fake_damp: float = 0.0):
     if provider == "fake":
-        return FakeLLM()
+        return FakeLLM(fake_damp)
     if provider == "converse":
         return ConverseLLM(budget, aws_region)
     return ClaudeLLM(provider, budget, aws_region)

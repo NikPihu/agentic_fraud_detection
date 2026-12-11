@@ -24,6 +24,7 @@ class LocalMemory(MemoryBackend):
         sig.id = f"mem-{len(self._signals)}"
         self._signals.append(sig)
         self._by_id[sig.id] = sig
+        self._journaled(sig)
         return sig.id
 
     def search_signals(self, requester, *, account=None, device=None, ip=None, since_t=None, limit=25):

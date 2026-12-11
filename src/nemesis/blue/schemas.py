@@ -46,3 +46,21 @@ COORDINATOR_SCHEMA = {
     "required": ["decision", "stage_estimate", "predicted_next_step", "evidence_ids", "rationale"],
     "additionalProperties": False,
 }
+
+
+class VerifierOut(BaseModel):
+    innocent_explanation: str = Field(max_length=500)
+    confidence: float = Field(ge=0, le=1)
+    recommend: Literal["allow", "step_up", "block"]
+
+
+VERIFIER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "innocent_explanation": {"type": "string", "description": "the most plausible legitimate story, or 'none'"},
+        "confidence": {"type": "number", "description": "0-1 confidence the activity is the real customer"},
+        "recommend": {"type": "string", "enum": ["allow", "step_up", "block"]},
+    },
+    "required": ["innocent_explanation", "confidence", "recommend"],
+    "additionalProperties": False,
+}

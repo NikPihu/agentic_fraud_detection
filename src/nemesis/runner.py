@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from .blue.llm import make_llm, price_for
-from .blue.pipeline import BluePipeline
+from .blue.pipeline import BlueConfig, BluePipeline
 from .budget import Budget, BudgetExceeded
 from .config import DATAPACKS, ROOT, Settings
 from .eval.metrics import score
@@ -42,12 +42,14 @@ def find_datapack(client, name: str) -> str | None:
 
 
 def run_round(rnd: Round, *, memory_kind: str, llm_provider: str, settings: Settings, limit: int | None,
-              budget: Budget, run_id: str | None = None, save: bool = True) -> dict:
+              budget: Budget, run_id: str | None = None, save: bool = True, fake_damp: float = 0.0,
+              config: BlueConfig | None = None) -> dict:
+    config = config or BlueConfig()
     run_id = run_id or f"s{rnd.seed}-{memory_kind}-{llm_provider}-{time.strftime('%Y%m%d-%H%M%S')}"
     memory = make_memory(memory_kind, budget, run_id, settings)
-    llm = make_llm(llm_provider, budget, settings.aws_region)
+    llm = make_llm(llm_provider, budget, settings.aws_region, fake_damp)
     budget.price_in_per_m, budget.price_out_per_m = price_for(settings.coordinator_model)
-    blue = BluePipeline(rnd.history, memory, llm, settings.channel_model, settings.coordinator_model)
+    blue = BluePipeline(rnd.history, memory, llm, settings.channel_model, settings.coordinator_model, config)
     bank = Bank(rnd.labels, rnd.events)
     events = rnd.events[:limit] if limit else rnd.events
     processed: set[int] = set()
@@ -64,8 +66,9 @@ def run_round(rnd: Round, *, memory_kind: str, llm_provider: str, settings: Sett
     finally:
         memory.close()
 
-    result = {
-        "run_id": run_id, "seed": rnd.seed, "memory": memory_kind, "llm": llm_provider,
+    result: dict = {
+        "run_id": run_id, "seed": rnd.seed, "memory": memory_kind, "llm": llm_provider, "config": config.label(),
+        "fake_damp": fake_damp,
         "events_processed": len(processed), "stopped_early": stopped_early,
         "metrics": score(bank, processed), "blue": blue.stats(), "budget": budget.summary(),
         "degraded": getattr(memory, "degraded", [])[:20], "llm_errors": getattr(llm, "errors", [])[:20],
@@ -74,9 +77,21 @@ def run_round(rnd: Round, *, memory_kind: str, llm_provider: str, settings: Sett
         out = RUNS_DIR / run_id
         out.mkdir(parents=True, exist_ok=True)
         (out / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-        with (out / "traces.jsonl").open("w", encoding="utf-8") as f:
-            for tr in blue.traces:
-                lab = bank.labels[tr["seq"]]
-                f.write(json.dumps({**tr, "_truth": {"actor": lab.actor, "family": lab.family, "step": lab.step}}) + "\n")
+        write_run_files(out, blue, bank)
         result["out_dir"] = str(out)
     return result
+
+
+def write_run_files(out: Path, blue: BluePipeline, bank: Bank) -> None:
+    """signals / traces / decisions .jsonl (each row with its sealed truth, for postmortem) + attacks.json."""
+    for name, rows in (("signals", blue.signal_log), ("traces", blue.traces), ("decisions", blue.decision_log)):
+        with (out / f"{name}.jsonl").open("w", encoding="utf-8") as f:
+            for row in rows:
+                lab = bank.labels[row["seq"]]
+                truth = {"actor": lab.actor, "attack_id": lab.attack_id, "family": lab.family, "step": lab.step}
+                f.write(json.dumps({**row, "_truth": truth}) + "\n")
+    (out / "attacks.json").write_text(json.dumps(
+        {a: {"family": s.family, "account": s.account, "holdout": s.holdout, "reached": s.reached,
+             "stopped_at": s.stopped_at, "stopped_by": s.stopped_by, "completed": s.completed,
+             "challenges": s.challenges, "first_flag_step": s.first_flag_step}
+         for a, s in bank.attacks.items()}, indent=1), encoding="utf-8")

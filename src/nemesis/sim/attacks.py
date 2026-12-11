@@ -226,3 +226,117 @@ def plant_attacks(rng: random.Random, users: list[User], n_days: int, variants: 
         out.extend(ring(ctxs, rng.randint(DAY, (n_days - 3) * DAY)))
     horizon = n_days * DAY - 1
     return [(e, l) for e, l in out if e.t <= horizon]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Stealth suite (grey-box red): attackers who know the single-event rules. Residential proxy in the victim's own
+# city, the victim's usual hours, no failed-login bursts, steps spread over hours or days, cash-out amounts under
+# the "elevated" mark. Every single event scores below the rules-only step-up threshold until the last steps, so
+# only linking events across channels and time can stop them early. Kept separate from the standard round.
+# ---------------------------------------------------------------------------------------------------------------
+
+def _proxy_ip(rng: random.Random) -> str:
+    return f"10.{rng.randint(0, 255)}.{rng.randint(0, 255)}.{rng.randint(1, 254)}"  # looks like a home network
+
+
+def _usual_time(rng: random.Random, u: User, day_start: int) -> int:
+    h0, h1 = u.login_hours
+    return day_start + rng.randint(h0 * HOUR, max(h0 * HOUR, h1 * HOUR - 1))
+
+
+def _quiet_cash_out(ch: Chain, dev: str, ip: str, city: str) -> None:
+    c, u = ch.ctx, ch.ctx.user
+    payee = new_payee(c.rng)
+    ch.emit(Step.MONETIZATION_TEST, EventType.NEW_PAYEE, dev, ip, city, payee=payee).wait(5, 25)
+    ch.emit(Step.MONETIZATION_TEST, EventType.PAYMENT, dev, ip, city, amount=round(c.rng.uniform(5, 40), 2), payee=payee)
+    ch.wait(2 * HOUR, 8 * HOUR)
+    if u.is_vault:
+        ch.emit(Step.OBJECTIVE, EventType.VAULT_ACCESS, dev, ip, city, amount=round(u.typical_amount * c.rng.uniform(0.8, 1.2), 2))
+    else:
+        ch.emit(Step.OBJECTIVE, EventType.TRANSFER, dev, ip, city,
+                amount=round(u.typical_amount * c.rng.uniform(1.6, 2.3), 2), payee=payee)
+
+
+def stealth_takeover(ctx: Ctx, t0: int) -> list[tuple[Event, Label]]:
+    """Credential-stuffed login that looks like the owner, device enrolment, quiet days, then a quiet cash-out."""
+    rng, u = ctx.rng, ctx.user
+    dev, ip, city = attacker_device(rng), _proxy_ip(rng), u.home_city
+    day0 = t0 - t0 % DAY
+    ch = Chain(ctx, _usual_time(rng, u, day0))
+    ch.emit(Step.CREDENTIAL_ACCESS, EventType.LOGIN_SUCCESS, dev, ip, city).wait(10, 40)
+    ch.emit(Step.FOOTHOLD, EventType.NEW_DEVICE, dev, ip, city)
+    for d in range(1, 2 + ctx.variant):
+        ch.t = _usual_time(rng, u, day0 + d * DAY)
+        ch.emit(Step.FOOTHOLD, EventType.LOGIN_SUCCESS, dev, ip, city)
+    ch.t = _usual_time(rng, u, day0 + (2 + ctx.variant) * DAY)
+    ch.emit(Step.CREDENTIAL_ACCESS, EventType.LOGIN_SUCCESS, dev, ip, city).wait(5, 20)
+    _quiet_cash_out(ch, dev, ip, city)
+    return ch.out
+
+
+def stealth_hop(ctx: Ctx, t0: int) -> list[tuple[Event, Label]]:
+    """Recon ticket, login, enrolment and recovery each on a different channel and network, hours apart."""
+    rng, u = ctx.rng, ctx.user
+    dev, city = attacker_device(rng), u.home_city
+    day0 = t0 - t0 % DAY
+    ch = Chain(ctx, _usual_time(rng, u, day0))
+    ch.emit(Step.PROBE, EventType.SUPPORT_TICKET, dev, _proxy_ip(rng), city,
+            text="Hi, can you confirm which email is registered on my account?")
+    ch.t = _usual_time(rng, u, day0 + DAY)
+    ip_b = _proxy_ip(rng)
+    ch.emit(Step.CREDENTIAL_ACCESS, EventType.LOGIN_SUCCESS, dev, ip_b, city).wait(20, 90)
+    ch.emit(Step.FOOTHOLD, EventType.NEW_DEVICE, dev, ip_b, city)
+    ch.t = _usual_time(rng, u, day0 + (2 + ctx.variant) * DAY)
+    ip_c = _proxy_ip(rng)
+    ch.emit(Step.RECOVERY_ABUSE, EventType.SUPPORT_TICKET, dev, ip_c, city,
+            text="My old SIM stopped working, please update my mobile number.").wait(10, 40)
+    ch.emit(Step.RECOVERY_ABUSE, EventType.CONTACT_CHANGE, dev, ip_c, city).wait(HOUR, 4 * HOUR)
+    _quiet_cash_out(ch, dev, ip_c, city)
+    return ch.out
+
+
+def stealth_ring(ctxs: list[Ctx], t0: int) -> list[tuple[Event, Label]]:
+    """One device warms up several accounts over days (one quiet login + enrolment each); one is cashed out."""
+    rng = ctxs[0].rng
+    dev = attacker_device(rng)
+    out: list[tuple[Event, Label]] = []
+    day0 = t0 - t0 % DAY
+    for i, ctx in enumerate(ctxs):
+        u = ctx.user
+        ip, city = _proxy_ip(rng), u.home_city
+        ch = Chain(ctx, _usual_time(rng, u, day0 + i * DAY // 2))
+        ch.emit(Step.CREDENTIAL_ACCESS, EventType.LOGIN_SUCCESS, dev, ip, city).wait(10, 60)
+        ch.emit(Step.FOOTHOLD, EventType.NEW_DEVICE, dev, ip, city)
+        if i == len(ctxs) - 1:
+            ch.t = _usual_time(rng, u, ch.t - ch.t % DAY + 2 * DAY)
+            ch.emit(Step.CREDENTIAL_ACCESS, EventType.LOGIN_SUCCESS, dev, ip, city).wait(5, 20)
+            _quiet_cash_out(ch, dev, ip, city)
+        out.extend(ch.out)
+    return out
+
+
+STEALTH_FAMILIES = {"stealth_takeover": stealth_takeover, "stealth_hop": stealth_hop}
+
+
+def plant_stealth(rng: random.Random, users: list[User], n_days: int, per_family: int = 4) -> list[tuple[Event, Label]]:
+    """Stealth suite: `per_family` attacks per family (variants 0/1 alternate; odd-numbered ones are held out),
+    one aimed at the vault, plus two stealth rings of 3-4 accounts."""
+    pool = [u for u in users if not u.is_vault and not u.lost_phone]
+    rng.shuffle(pool)
+    vault = next(u for u in users if u.is_vault)
+    out: list[tuple[Event, Label]] = []
+    n = 0
+    for family, fn in STEALTH_FAMILIES.items():
+        for i in range(per_family):
+            target = vault if (family == "stealth_hop" and i == 0) else pool.pop()
+            v = i % 2
+            ctx = Ctx(rng, target, f"stl-{n:02d}", family, v, holdout=(i == per_family - 1))
+            n += 1
+            out.extend(fn(ctx, rng.randint(0, (n_days - 5) * DAY)))
+    for r in range(2):
+        ctxs = [Ctx(rng, pool.pop(), f"stl-{n + j:02d}", "stealth_ring", r, holdout=False, ring_id=f"sring-{r}")
+                for j in range(rng.randint(3, 4))]
+        n += len(ctxs)
+        out.extend(stealth_ring(ctxs, rng.randint(0, (n_days - 4) * DAY)))
+    horizon = n_days * DAY - 1
+    return [(e, l) for e, l in out if e.t <= horizon]

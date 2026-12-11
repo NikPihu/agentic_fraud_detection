@@ -9,7 +9,7 @@ from pathlib import Path
 from ...memory.base import MemoryBackend, SignalRecord
 from ...sim.models import Channel, Event
 from ..llm import LLMResult
-from ..rules import Tier0
+from ..rules import Tier0, tags_from_features
 from ..schemas import SIGNAL_SCHEMA, SignalOut
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
@@ -52,12 +52,17 @@ class ChannelAgent:
         return SignalOut(severity=round(min(1.0, sev), 3), signal_type=feats[0] if feats else "anomaly",
                          step_hint=t0.step_hint, rationale="; ".join(feats)[:400])
 
-    def handle(self, e: Event, t0: Tier0, profile_summary: str) -> tuple[SignalRecord, list[SignalRecord], LLMResult | None]:
+    def handle(self, e: Event, t0: Tier0, profile_summary: str,
+               known_device: bool = False) -> tuple[SignalRecord, list[SignalRecord], LLMResult | None]:
+        from .coordinator import drop_contained
         self.invocations += 1
         evidence = self.memory.search_signals(self.agent_id, account=e.account, device=e.device, ip=e.ip,
                                               since_t=e.t - LOOKBACK)
+        evidence = drop_contained(e, evidence, known_device)
         result = None
         out = self.heuristic(e, t0, evidence)
+        if self.llm.is_fake and getattr(self.llm, "damp", 0.0):
+            out.severity = round(max(t0.score - 0.15, out.severity - self.llm.damp), 3)
         if not self.llm.is_fake:
             user = (f"EVENT: {e.describe()}{untrusted(e.text)}\n"
                     f"TIER0 score={t0.score} features={t0.features}\n"
@@ -73,6 +78,7 @@ class ChannelAgent:
         sig = SignalRecord(agent_id=self.agent_id, account=e.account, device=e.device, ip=e.ip,
                            channel=self.channel.value, event_type=e.type.value, severity=out.severity,
                            signal_type=out.signal_type.replace(" ", "_"), step_hint=out.step_hint, t=e.t, seq=e.seq,
-                           rationale=out.rationale.replace("\n", " "), run_id=self.memory.run_id)
+                           rationale=out.rationale.replace("\n", " "), run_id=self.memory.run_id,
+                           tags=",".join(tags_from_features(t0.features)))
         self.memory.add_signal(sig)
         return sig, evidence, result

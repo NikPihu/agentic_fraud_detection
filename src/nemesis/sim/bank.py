@@ -25,6 +25,7 @@ class AttackState:
     controls_contact: bool = False
     completed: bool = False
     first_flag_step: int | None = None  # first step where blue did anything but allow
+    challenges: int = 0  # failed OTP step-ups (arena: red may retry after one)
 
 
 @dataclass
@@ -38,8 +39,12 @@ class BankStats:
 
 
 class Bank:
-    def __init__(self, labels: dict[int, Label], events: list[Event]):
+    def __init__(self, labels: dict[int, Label], events: list[Event], retry: bool = False):
         self.labels = labels
+        # retry=False (pre-generated rounds): a scripted attacker gives up at its first challenge.
+        # retry=True (online arena): a failed challenge does not end the attacker; only a lock does. The first stop
+        # is still recorded (stopped_at, for "steps early"); reaching step 6 later still counts as a takeover.
+        self.retry = retry
         self.locked: set[str] = set()
         self.stats = BankStats()
         self.attacks: dict[str, AttackState] = {}
@@ -53,11 +58,19 @@ class Bank:
             )
             st.planned_max_step = max(st.planned_max_step, lab.step)
 
+    def register(self, e: Event, lab: Label) -> None:
+        """Online arena: add an event's sealed label as it happens."""
+        self.labels[e.seq] = lab
+        if lab.actor == "attacker":
+            st = self.attacks.setdefault(lab.attack_id, AttackState(lab.attack_id, lab.family, e.account,
+                                                                    lab.holdout, lab.ring_id))
+            st.planned_max_step = max(st.planned_max_step, lab.step)
+
     def is_live(self, e: Event) -> bool:
         """False when the attacker behind this event has already been stopped (they give up)."""
         lab = self.labels[e.seq]
         if lab.actor == "attacker":
-            return self.attacks[lab.attack_id].stopped_at is None
+            return self.retry or self.attacks[lab.attack_id].stopped_at is None
         return True
 
     def pre_declined(self, e: Event) -> bool:
@@ -96,8 +109,10 @@ class Bank:
             st.stopped_at, st.stopped_by = lab.step, "block"
             return "locked"
         if d == Decision.STEP_UP and not st.controls_contact:
-            # the OTP goes to the real owner's phone; the attacker fails the challenge and gives up
-            st.stopped_at, st.stopped_by = lab.step, "step_up"
+            # the OTP goes to the real owner's phone; the attacker fails the challenge
+            st.challenges += 1
+            if st.stopped_at is None:
+                st.stopped_at, st.stopped_by = lab.step, "step_up"
             return "challenged"
         # allowed, or stepped-up after the attacker already hijacked the contact number
         st.reached = max(st.reached, lab.step)

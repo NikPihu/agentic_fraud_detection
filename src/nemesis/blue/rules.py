@@ -60,6 +60,7 @@ class Tier0:
     step_hint: int
     escalate: bool
     sensitive: bool
+    amount_ratio: float = 0.0  # amount / this user's median, for money-moving events
 
 
 class Baselines:
@@ -168,4 +169,38 @@ class Baselines:
             if t == EventType.PAYMENT and e.amount < 60 and e.payee and e.payee not in p.payees:
                 add(0.1, "tiny_test_payment_to_new_payee")
         s = min(1.0, s)
-        return Tier0(round(s, 3), f, step, s >= ESCALATE, t in SENSITIVE)
+        ratio = locals().get("ratio", 0.0)
+        return Tier0(round(s, 3), f, step, s >= ESCALATE, t in SENSITIVE, round(ratio, 2))
+
+
+# Behaviour tags: a small, LLM-independent vocabulary derived from tier-0 features. Stored on every memory
+# signal so learned attack patterns can be matched no matter how a model worded its rationale.
+_TAG_RULES = [
+    ("unknown_device", ("login_unknown_device", "fail_from_unknown_device_or_ip", "recovery_from_unknown_device",
+                        "ticket_from_unknown_device", "payee_added_from_unknown_device", "money_movement_from_unknown_device")),
+    ("unknown_ip", ("login_unknown_ip", "enrolled_from_unknown_ip", "recovery_from_unknown_ip")),
+    ("unusual_city", ("login_unusual_city", "enrolled_from_unusual_city")),
+    ("off_hours", ("login_off_hours",)),
+    ("asks_contact", ("asks_about_contact_details",)),
+    ("instruction_text", ("instruction_like_text_in_ticket",)),
+    ("unknown_payee", ("unknown_payee",)),
+    ("tiny_payment", ("tiny_test_payment_to_new_payee",)),
+    ("emulator", ("emulator_detected",)),
+    ("fp_change", ("device_fingerprint_changed",)),
+]
+
+
+def tags_from_features(features: list[str]) -> list[str]:
+    fs = set(features)
+    tags = {tag for tag, names in _TAG_RULES if fs & set(names)}
+    for f in features:
+        if f.startswith("fail_burst"):
+            tags.add("fail_burst")
+        elif f.startswith("success_after_"):
+            tags.add("after_fails")
+        elif f.startswith("amount_") and f.endswith("x_typical"):
+            try:
+                tags.add("large_amount" if float(f[len("amount_"):-len("x_typical")]) >= 5 else "elevated_amount")
+            except ValueError:
+                pass
+    return sorted(tags)

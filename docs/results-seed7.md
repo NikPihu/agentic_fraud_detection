@@ -72,3 +72,38 @@ known payee) below the rule scores, and a device used twice with low severity is
 two the attacker's device was trusted. This is the baseline-poisoning weakness the red team should target.
 Next fixes: never learn a device from its own enrolment event, require a passed step-up or several clean days
 before trust, and log channel-agent signals locally so misses like this can be confirmed rather than inferred.
+
+## Fix: device trust and large transfers (after the runs above)
+
+**Diagnosis.** A new offline stand-in, `--fake-damp 1.0`, pins every channel severity to the lowest value the
+guardrail lets a real LLM give (tier-0 score minus 0.15). It reproduced the LLM run's misses exactly
+(mimicry 1 stopped / 2 takeovers; trust poisoning 0 / 2). The new local signal log (`signals.jsonl`) then
+showed the mechanism, for example atk-12:
+
+| Day | Event | Tier-0 | Severity | Risk | Decision |
+|---|---|---|---|---|---|
+| 0 | login, unknown device + IP | 0.45 | 0.30 | 0.30 | allow |
+| 0 | new device, unknown IP | 0.50 | 0.35 | 0.55 | allow |
+| 1–2 | two quiet logins | 0.45 | 0.30 | 0.50 | allow → device **trusted** |
+| 3 | contact change | 0.45 | 0.30 | 0.41 | allow |
+| 3 | transfer 13x usual | 0.55 | 0.40 | 0.64 | allow (threshold 0.65) → **takeover** |
+
+**Changes.**
+1. A device is never trusted from its own enrolment or from a recovery event.
+2. Passive trust needs clean, allowed use on at least 2 different days (3+ uses).
+3. A device enrolled from a network the user never used can only be trusted by passing an OTP step-up.
+4. Guardrail: a transfer or vault access of 5x or more the user's median needs a step-up, and is **blocked**
+   if the account's contact details changed in the previous 72 hours (the OTP would go to the new number).
+
+**Offline result, 4 seeds (7, 11, 23, 42), worst-case lenient LLM (`--fake-damp 1.0`):**
+
+| | Shared memory | Private memory |
+|---|---|---|
+| Takeovers | **0** (was 5 on seed 7) | 0 (was 11 on seed 7) |
+| Mean steps early | **2.96–3.15** | 1.90–2.25 |
+| Ring accounts stopped | 31 / 31 | 17 / 31 |
+| Legit false step-ups | 4–11 | 0–1 |
+
+The guardrails are plain rules, so they now stop the final step in both modes. Shared memory's value shows
+in *how early* attacks are stopped (about one kill-chain step earlier) and in catching ring accounts, which only
+connect through a device or IP seen on other accounts. Not yet re-measured with the real LLM on Meko.
